@@ -10,11 +10,29 @@ from agents import (
     TResponseInputItem,
     function_tool,
     input_guardrail,
+    set_default_openai_api,
+    set_default_openai_client,
+    set_tracing_disabled,
 )
 from agents.mcp import MCPServerStreamableHttp
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 # This is the same code as in the rag.ipynb notebook
+
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if not GEMINI_API_KEY:
+    raise RuntimeError("GEMINI_API_KEY must be set in the environment")
+
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+gemini_client = AsyncOpenAI(
+    api_key=GEMINI_API_KEY,
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+)
+set_default_openai_client(gemini_client)
+set_default_openai_api("chat_completions")
+set_tracing_disabled(True)
 
 
 chroma_path = Path(__file__).parent.parent / "chroma"
@@ -60,16 +78,17 @@ def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
 exa_search_mcp = MCPServerStreamableHttp(
     name="Exa Search MCP",
     params={
-        "url": f"https://mcp.exa.ai/mcp?{os.environ.get('EXA_API_KEY')}",
-        "timeout": 90,
+        "url": f"https://mcp.exa.ai/mcp?exaApiKey={os.environ.get('EXA_API_KEY')}",
+        "timeout": 200,
     },
-    client_session_timeout_seconds=90,
+    client_session_timeout_seconds=200,
     cache_tools_list=True,
     max_retry_attempts=1,
 )
 
 # 1st Agent: Our "Calorie Agent"
 calorie_agent_with_search = Agent(
+    model=GEMINI_MODEL,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -91,6 +110,7 @@ calorie_agent_with_search = Agent(
 
 # 2nd Agent: Our Healthy Breakfast Plan Advisor
 healthy_breakfast_planner_agent = Agent(
+    model=GEMINI_MODEL,
     name="Breakfast Planner Assistant",
     instructions="""
     * You are a helpful assistant that helps with healthy breakfast choices.
@@ -113,18 +133,21 @@ breakfast_planner_tool = healthy_breakfast_planner_agent.as_tool(
 
 # 3rd Agent: Breakfast Price Checker
 breakfast_price_checker_agent = Agent(
+    model=GEMINI_MODEL,
     name="Breakfast Price Checker Assistant",
     instructions="""
     * You are a helpful assistant that takes multiple breakfast items (with ingredients and calories) and checks for the price of the ingredients.
     * Use the exa search to get an approximate price for the ingredients.
     * In your final output prove the meal name, ingredients with calories and price for each meal.
     * Use markdown and be as concise as possible.
+    * You give prices in INR (₹).
     """,
     mcp_servers=[exa_search_mcp],
 )
 
 # 4th Agent: Main Breakfast Advisor that glues everything together
 breakfast_advisor = Agent(
+    model=GEMINI_MODEL,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
@@ -152,6 +175,7 @@ class NotAboutFood(BaseModel):
 
 
 guardrail_agent = Agent(
+    model=GEMINI_MODEL,
     name="Guardrail check",
     instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set not_about_food to False.",
     output_type=NotAboutFood,
@@ -172,6 +196,7 @@ async def food_topic_guardrail(
 
 # Apply guardrails to agents
 calorie_agent_with_search_guarded = Agent(
+    model=GEMINI_MODEL,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -194,6 +219,7 @@ calorie_agent_with_search_guarded = Agent(
 )
 
 breakfast_advisor_guarded = Agent(
+    model=GEMINI_MODEL,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
@@ -201,6 +227,7 @@ breakfast_advisor_guarded = Agent(
     * Based on the breakfast meals and the calories that you get from upstream agents,
     * Create a meal plan for the user. For each meal, give a name, the ingredients, and the calories
     * You only answer questions about food.
+    * Give prices in INR (₹).
 
     Follow this workflow carefully:
     1) Use the breakfast_planner_tool to plan a a number of healthy breakfast options.
