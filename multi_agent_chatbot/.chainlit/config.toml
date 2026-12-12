@@ -1,0 +1,5 @@
+[UI]
+name = "Nutrition Helper"
+description = "A multi-agent nutrition assistant."
+default_theme = "light"
+logo = "https://static.thenounproject.com/png/3468363-512.png"
